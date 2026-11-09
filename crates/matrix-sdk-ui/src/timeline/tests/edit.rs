@@ -608,3 +608,40 @@ async fn test_edit_remote_echo_before_sent_leaves_no_pending_state() {
 
     assert_pending!(stream);
 }
+
+#[async_test]
+async fn test_bundled_edit_wins_over_an_older_edit_in_the_timeline() {
+    let timeline = TestTimeline::new().await;
+    let f = &timeline.factory;
+    let original_event_id = event_id!("$original");
+
+    let edit = |body: &str, event_id: &EventId, ts: u64| {
+        f.text_msg(format!("* {body}"))
+            .sender(User::Alice)
+            .edit(original_event_id, MessageType::text_plain(body).into())
+            .event_id(event_id)
+            .server_ts(ts)
+    };
+
+    timeline
+        .handle_live_event(
+            f.text_msg("original")
+                .sender(User::Alice)
+                .event_id(original_event_id)
+                .server_ts(1)
+                .with_bundled_edit(edit("third", event_id!("$third"), 3)),
+        )
+        .await;
+    timeline.handle_live_event(edit("first", event_id!("$first"), 2)).await;
+
+    let body = async || {
+        let items = timeline.controller.items().await;
+        let message =
+            items.iter().rev().find_map(|item| item.as_event()?.content().as_message().cloned());
+        message.unwrap().body().to_owned()
+    };
+    assert_eq!(body().await, "third");
+
+    timeline.handle_live_event(edit("fourth", event_id!("$fourth"), 4)).await;
+    assert_eq!(body().await, "fourth");
+}
