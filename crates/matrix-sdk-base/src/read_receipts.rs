@@ -48,6 +48,11 @@ pub struct ReadReceipts {
     /// mentions)
     pub num_mentions: u64,
 
+    /// Whether the counts may be too low, because events between the latest
+    /// receipt and the most recent event aren't loaded.
+    #[serde(default)]
+    pub has_incomplete_unread_count: bool,
+
     /// The latest read receipt (main-threaded or unthreaded) known for the
     /// room.
     pub latest_active: Option<LatestReadReceipt>,
@@ -70,6 +75,7 @@ impl Default for ReadReceipts {
             num_unread: Default::default(),
             num_notifications: Default::default(),
             num_mentions: Default::default(),
+            has_incomplete_unread_count: Default::default(),
             latest_active: Default::default(),
             pending: new_nonempty_ring_buffer(),
         }
