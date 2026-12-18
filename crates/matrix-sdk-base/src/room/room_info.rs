@@ -1658,6 +1658,7 @@ mod tests {
                 "num_unread": 0,
                 "num_mentions": 0,
                 "num_notifications": 0,
+                "has_incomplete_unread_count": false,
                 "latest_active": null,
                 "pending": {
                     "items": [],

@@ -636,6 +636,8 @@ pub(crate) async fn compute_unread_counts<T>(
                 .revents()
                 .filter_map(|(_pos, event)| event_filter.filter(event).then_some(event)),
         );
+        read_receipts.has_incomplete_unread_count =
+            has_incomplete_unread_count(linked_chunk, read_receipts);
 
         debug!(?read_receipts, "after finding a better receipt");
         return;
@@ -669,8 +671,35 @@ pub(crate) async fn compute_unread_counts<T>(
     {
         read_receipts.process_event(event, user_id);
     }
+    read_receipts.has_incomplete_unread_count =
+        has_incomplete_unread_count(linked_chunk, read_receipts);
 
     debug!(?read_receipts, "no better receipt");
+}
+
+/// Whether events between the latest receipt and the most recent event may be
+/// missing from `linked_chunk`, so the counts are a lower bound.
+fn has_incomplete_unread_count(
+    linked_chunk: &EventLinkedChunk,
+    read_receipts: &ReadReceipts,
+) -> bool {
+    let receipt_position = read_receipts.latest_active.as_ref().and_then(|receipt| {
+        linked_chunk.events().find_map(|(position, event)| {
+            (event.event_id() == Some(&*receipt.event_id)).then_some(position)
+        })
+    });
+
+    match receipt_position {
+        Some(position) => linked_chunk
+            .rchunks()
+            .take_while(|chunk| chunk.identifier() != position.chunk_identifier())
+            .any(|chunk| chunk.is_gap()),
+        None => {
+            !read_receipts.pending.is_empty()
+                || linked_chunk.chunks().any(|chunk| chunk.is_gap())
+                || linked_chunk.chunks().next().is_none_or(|chunk| !chunk.is_definitive_head())
+        }
+    }
 }
 
 /// Is the event worth marking a timeline as unread?
@@ -808,7 +837,11 @@ impl<'a> Extend<ReadReceiptTuple<'a>> for MaybeReceiptEventContent {
 mod tests {
     use std::{num::NonZeroUsize, ops::Not as _};
 
-    use matrix_sdk_base::{read_receipts::ReadReceipts, store::MemoryStore};
+    use matrix_sdk_base::{
+        event_cache::Gap,
+        read_receipts::{LatestReadReceipt, ReadReceipts},
+        store::MemoryStore,
+    };
     use matrix_sdk_common::{deserialized_responses::TimelineEvent, ring_buffer::RingBuffer};
     use matrix_sdk_test::{TestRoom, User, event_factory::EventFactory};
     use ruma::{
@@ -823,11 +856,43 @@ mod tests {
 
     use super::{
         EventFilter, MaybeReceiptEventContent, ReadReceiptsExt as _, RoomReadReceiptEventFilter,
-        marks_as_unread, select_best_receipt, stop_on_event_ids,
+        has_incomplete_unread_count, marks_as_unread, select_best_receipt, stop_on_event_ids,
     };
     use crate::event_cache::caches::{
         event_linked_chunk::EventLinkedChunk, pagination::BackPaginationOutcome,
     };
+
+    #[test]
+    fn test_unread_count_incomplete_with_gap_after_receipt() {
+        let f = EventFactory::new().room(TestRoom::Default).sender(User::Alice);
+        let mut linked_chunk = EventLinkedChunk::new();
+        linked_chunk.push_events(vec![f.text_msg("read").event_id(event_id!("$1")).into_event()]);
+        linked_chunk.push_gap(Gap { token: "gap".to_owned() });
+        linked_chunk.push_events(vec![f.text_msg("new").event_id(event_id!("$2")).into_event()]);
+
+        let mut receipts = ReadReceipts {
+            latest_active: Some(LatestReadReceipt { event_id: owned_event_id!("$1") }),
+            ..Default::default()
+        };
+        assert!(has_incomplete_unread_count(&linked_chunk, &receipts));
+
+        receipts.latest_active = Some(LatestReadReceipt { event_id: owned_event_id!("$2") });
+        assert!(has_incomplete_unread_count(&linked_chunk, &receipts).not());
+    }
+
+    #[test]
+    fn test_unread_count_incomplete_without_loaded_receipt() {
+        let f = EventFactory::new().room(TestRoom::Default).sender(User::Alice);
+        let mut linked_chunk = EventLinkedChunk::new();
+        linked_chunk.push_gap(Gap { token: "history".to_owned() });
+        linked_chunk.push_events(vec![f.text_msg("new").event_id(event_id!("$2")).into_event()]);
+
+        let receipts = ReadReceipts {
+            latest_active: Some(LatestReadReceipt { event_id: owned_event_id!("$1") }),
+            ..Default::default()
+        };
+        assert!(has_incomplete_unread_count(&linked_chunk, &receipts));
+    }
 
     /// `stop_on_event_ids` breaks as soon as one of its target ids is loaded;
     /// with no targets it never breaks (falls back to the batch cap).
