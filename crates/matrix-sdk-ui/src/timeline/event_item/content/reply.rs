@@ -94,7 +94,16 @@ impl EmbeddedEvent {
             } else {
                 timeline_item.original_json().cloned()
             },
-            content: timeline_item.content.clone(),
+            // Cloning the full chain of thread fallback replies can overflow the stack.
+            content: match &timeline_item.content {
+                TimelineItemContent::MsgLike(msg) => TimelineItemContent::MsgLike(MsgLikeContent {
+                    kind: msg.kind.clone(),
+                    in_reply_to: None,
+                    thread_root: msg.thread_root.clone(),
+                    thread_summary: None,
+                }),
+                other => other.clone(),
+            },
             sender: timeline_item.sender.clone(),
             sender_profile: timeline_item.sender_profile.clone(),
             timestamp: timeline_item.timestamp,
