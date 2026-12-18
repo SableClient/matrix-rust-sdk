@@ -26,7 +26,11 @@ use matrix_sdk_base::{
 };
 use ruma::{
     EventId, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedUserId, RoomId,
-    events::{AnyRoomAccountDataEvent, relation::RelationType},
+    events::{
+        AnyRoomAccountDataEvent,
+        receipt::{ReceiptThread, ReceiptType},
+        relation::RelationType,
+    },
     serde::Raw,
 };
 use tokio::sync::{Notify, mpsc};
@@ -335,6 +339,17 @@ impl RoomEventCache {
     /// receipts in the state store.
     pub async fn refresh_unread_counts(&self) -> Result<()> {
         self.inner.state.write().await?.refresh_read_receipts().await
+    }
+
+    /// Recompute the unread counts of this room from a read receipt the
+    /// current user just sent.
+    pub async fn apply_own_receipt(
+        &self,
+        receipt_type: ReceiptType,
+        thread: ReceiptThread,
+        event_id: &EventId,
+    ) -> Result<()> {
+        self.inner.state.write().await?.apply_own_receipt(receipt_type, thread, event_id).await
     }
 
     /// Return a nice debug string (a vector of lines) for the linked chunk of
