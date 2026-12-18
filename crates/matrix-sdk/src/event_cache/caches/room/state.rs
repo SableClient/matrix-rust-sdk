@@ -28,9 +28,9 @@ use matrix_sdk_base::{
 };
 use matrix_sdk_common::executor::spawn;
 use ruma::{
-    EventId, OwnedEventId, OwnedRoomId, OwnedUserId,
+    EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId,
     events::{
-        receipt::{ReceiptEventContent, ReceiptThread, ReceiptType},
+        receipt::{Receipt, ReceiptEventContent, ReceiptThread, ReceiptType},
         relation::RelationType,
         room::redaction::SyncRoomRedactionEvent,
     },
@@ -56,7 +56,8 @@ use super::{
         event_linked_chunk::EventLinkedChunk,
         pagination::SharedPaginationStatus,
         read_receipts::{
-            MaybeReceiptEventContent, RoomReadReceiptEventFilter, compute_unread_counts,
+            EventFilter as _, MaybeReceiptEventContent, RoomReadReceiptEventFilter,
+            compute_unread_counts,
         },
         subscriber::SubscribersHandle,
     },
@@ -956,6 +957,46 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         }
 
         self.update_read_receipts(Some(&stored)).await
+    }
+
+    /// Recompute the unread counts from a read receipt the current user just
+    /// sent, instead of waiting for sync to echo it back.
+    pub async fn apply_own_receipt(
+        &mut self,
+        receipt_type: ReceiptType,
+        thread: ReceiptThread,
+        event_id: &EventId,
+    ) -> Result<(), EventCacheError> {
+        let Some(room) = self.state.weak_room.get() else {
+            debug!("can't apply own read receipt: client's closing");
+            return Ok(());
+        };
+
+        // A receipt on an event the counts skip, like a thread reply, counts
+        // from the closest earlier event they include.
+        let target = {
+            let client = room.client();
+            let event_filter = RoomReadReceiptEventFilter::new(&self.state, client.state_store());
+            self.state
+                .room_linked_chunk
+                .revents()
+                .skip_while(|(_, event)| event.event_id() != Some(event_id))
+                .filter(|(_, event)| event_filter.filter(event))
+                .find_map(|(_, event)| event.event_id().map(ToOwned::to_owned))
+        };
+        let Some(target) = target else {
+            return Ok(());
+        };
+
+        let mut receipt = Receipt::new(MilliSecondsSinceUnixEpoch::now());
+        receipt.thread = thread;
+        let receipts = BTreeMap::from([(self.state.own_user_id.clone(), receipt)]);
+        let content = ReceiptEventContent(BTreeMap::from([(
+            target,
+            BTreeMap::from([(receipt_type, receipts)]),
+        )]));
+
+        self.update_read_receipts(Some(&content)).await
     }
 
     /// Replaces a single event, be it saved in memory or in the store.

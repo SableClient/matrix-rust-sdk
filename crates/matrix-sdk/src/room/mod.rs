@@ -2404,10 +2404,19 @@ impl Room {
                 // receipt.
                 let is_unthreaded = thread == ReceiptThread::Unthreaded;
 
+                let counted_type = match receipt_type {
+                    create_receipt::v3::ReceiptType::Read => Some(ReceiptType::Read),
+                    create_receipt::v3::ReceiptType::ReadPrivate => Some(ReceiptType::ReadPrivate),
+                    _ => None,
+                };
+                let counted_thread =
+                    matches!(thread, ReceiptThread::Unthreaded | ReceiptThread::Main)
+                        .then(|| thread.clone());
+
                 let mut request = create_receipt::v3::Request::new(
                     self.room_id().to_owned(),
                     receipt_type,
-                    event_id,
+                    event_id.clone(),
                 );
                 request.thread = thread;
 
@@ -2415,6 +2424,19 @@ impl Room {
 
                 if is_unthreaded {
                     self.set_unread_flag(false).await?;
+                }
+
+                if let (Some(receipt_type), Some(thread)) = (counted_type, counted_thread)
+                    && let Some(event_cache) = self.client.event_cache()
+                {
+                    let applied = Box::pin(async {
+                        let (room_event_cache, _drop_handles) =
+                            event_cache.room(self.room_id()).await?;
+                        room_event_cache.apply_own_receipt(receipt_type, thread, &event_id).await
+                    });
+                    if let Err(error) = applied.await {
+                        warn!(room_id = %self.room_id(), %error, "couldn't count unreads from the sent receipt");
+                    }
                 }
 
                 Ok(())
