@@ -52,6 +52,49 @@ async fn test_in_reply_to_details_when_event_doesnt_exist() {
 }
 
 #[async_test]
+async fn test_in_reply_to_details_stop_at_one_level() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+
+    let room_id = room_id!("!a98sd12bjh:example.org");
+    let room = server.sync_joined_room(&client, room_id).await;
+
+    server.mock_room_state_encryption().plain().mount().await;
+
+    let timeline = room.timeline().await.unwrap();
+
+    let eid1 = event_id!("$event1");
+    let eid2 = event_id!("$event2");
+    let eid3 = event_id!("$event3");
+    let f = EventFactory::new();
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.text_msg("hello").sender(User::Alice).event_id(eid1))
+                .add_timeline_event(
+                    f.text_msg("hi").reply_to(eid1).sender(User::Bob).event_id(eid2),
+                )
+                .add_timeline_event(
+                    f.text_msg("hey").reply_to(eid2).sender(User::Alice).event_id(eid3),
+                ),
+        )
+        .await;
+
+    let items = timeline.items().await;
+    let reply = items
+        .iter()
+        .filter_map(|item| item.as_event())
+        .find(|event| event.event_id() == Some(eid3))
+        .unwrap();
+    let in_reply_to = reply.content().in_reply_to().unwrap();
+    assert_eq!(in_reply_to.event_id, eid2);
+    assert_let!(TimelineDetails::Ready(embedded) = in_reply_to.event);
+    assert_let!(TimelineItemContent::MsgLike(embedded_content) = embedded.content);
+    assert!(embedded_content.in_reply_to.is_none());
+}
+
+#[async_test]
 async fn test_in_reply_to_details() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
