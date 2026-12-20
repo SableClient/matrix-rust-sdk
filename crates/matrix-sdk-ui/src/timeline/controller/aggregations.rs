@@ -1042,6 +1042,24 @@ fn resolve_edits(
                 }
 
                 TimelineEventItemId::EventId(event_id) => {
+                    // A bundled edit sits at its original's position, so only
+                    // the timestamps can order it against an edit loaded in
+                    // the timeline.
+                    if let Some((best, _)) = &best_edit
+                        && pending_edit.bundled_item_owner.is_some()
+                            != best.bundled_item_owner.is_some()
+                        && let (Some(ts), Some(best_ts)) = (edit_ts(pending_edit), edit_ts(best))
+                    {
+                        if ts > best_ts {
+                            best_edit = Some((pending_edit.clone(), false));
+                            best_edit_pos = items.position_by_event_id(
+                                pending_edit.bundled_item_owner.as_ref().unwrap_or(event_id),
+                            );
+                            trace!(edit_id = ?a.own_id, "found more recent edit");
+                        }
+                        continue;
+                    }
+
                     if let Some(best_edit_pos) = &mut best_edit_pos {
                         // Find the position of the timeline owning the edit:
                         // either the bundled item owner if this was a bundled
@@ -1098,6 +1116,10 @@ fn resolve_edits(
     } else {
         false
     }
+}
+
+fn edit_ts(edit: &PendingEdit) -> Option<MilliSecondsSinceUnixEpoch> {
+    edit.edit_json.as_ref()?.get_field("origin_server_ts").ok()?
 }
 
 /// Apply the selected edit to the given EventTimelineItem.
