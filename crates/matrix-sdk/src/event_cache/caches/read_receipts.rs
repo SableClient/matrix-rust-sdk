@@ -639,6 +639,17 @@ pub(crate) async fn compute_unread_counts<T>(
         read_receipts.has_incomplete_unread_count =
             has_incomplete_unread_count(linked_chunk, read_receipts);
 
+        // Limited syncs add a gap even when they overlap known events.
+        if read_receipts.has_incomplete_unread_count
+            && let Some(back_pagination_queue) = back_pagination_queue
+        {
+            paginate_for_read_receipt(
+                back_pagination_queue,
+                event_filter.room_id(),
+                HashSet::from([event_id]),
+            );
+        }
+
         debug!(?read_receipts, "after finding a better receipt");
         return;
     }

@@ -650,7 +650,8 @@ async fn run_request(
             break BackPaginationStopReason::ReachedTimelineStart;
         }
 
-        if outcome.events.is_empty() {
+        // An all-duplicate network batch is empty but the store may hold more.
+        if outcome.events.is_empty() && !outcome.from_network {
             break BackPaginationStopReason::NoDataAvailable;
         }
 
