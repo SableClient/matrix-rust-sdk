@@ -787,6 +787,148 @@ async fn test_compute_unread_counts_triggers_backpaginations() {
     assert_eq!(room.num_unread_messages(), 3);
 }
 
+/// Test that a gap after a loaded receipt is back-paginated.
+#[async_test]
+async fn test_gap_after_loaded_receipt_is_resolved() {
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .on_builder(|builder| builder.with_enable_automatic_back_pagination(true))
+        .build()
+        .await;
+    let own_user_id = client.user_id().unwrap();
+
+    let room_id = TestRoom::Default;
+    let f = EventFactory::new().room(room_id).sender(User::Bob);
+
+    let room = server.sync_joined_room(&client, room_id).await;
+    let (room_event_cache, _drop_handles) =
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
+    let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
+
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.text_msg("hello 1").event_id(event_id!("$1")))
+                .add_receipt(
+                    f.read_receipts()
+                        .add(
+                            event_id!("$1"),
+                            own_user_id,
+                            ReceiptType::Read,
+                            ReceiptThread::Unthreaded,
+                        )
+                        .into_event(),
+                ),
+        )
+        .await;
+    assert_let_timeout!(Ok(_) = room_cache_updates.recv());
+    assert!(!room.read_receipts().has_incomplete_unread_count);
+
+    server
+        .mock_room_messages()
+        .match_from("gap")
+        .with_delay(Duration::from_millis(100))
+        .ok(RoomMessagesResponseTemplate::default().events(vec![
+            f.text_msg("hello 2").event_id(event_id!("$2")),
+            f.text_msg("hello 1").event_id(event_id!("$1")),
+        ]))
+        .mock_once()
+        .mount()
+        .await;
+
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.text_msg("hello 3").event_id(event_id!("$3")))
+                .set_timeline_limited()
+                .set_timeline_prev_batch("gap".to_owned()),
+        )
+        .await;
+    assert_let_timeout!(Ok(_) = room_cache_updates.recv());
+    assert!(room.read_receipts().has_incomplete_unread_count);
+    assert_eq!(room.num_unread_messages(), 1);
+
+    while room.read_receipts().has_incomplete_unread_count {
+        assert_let_timeout!(Duration::from_secs(2), Ok(_) = room_cache_updates.recv());
+    }
+    assert_eq!(room.num_unread_messages(), 2);
+}
+
+/// Test that a gap hiding only known events is resolved with one request.
+#[async_test]
+async fn test_gap_hiding_only_known_events_is_resolved_once() {
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .on_builder(|builder| builder.with_enable_automatic_back_pagination(true))
+        .build()
+        .await;
+    let own_user_id = client.user_id().unwrap();
+
+    let room_id = TestRoom::Default;
+    let f = EventFactory::new().room(room_id).sender(User::Bob);
+
+    let room = server.sync_joined_room(&client, room_id).await;
+    let (room_event_cache, _drop_handles) =
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
+    let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
+
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.text_msg("hello 1").event_id(event_id!("$1")))
+                .add_timeline_event(f.text_msg("hello 2").event_id(event_id!("$2")))
+                .add_receipt(
+                    f.read_receipts()
+                        .add(
+                            event_id!("$1"),
+                            own_user_id,
+                            ReceiptType::Read,
+                            ReceiptThread::Unthreaded,
+                        )
+                        .into_event(),
+                ),
+        )
+        .await;
+    assert_let_timeout!(Ok(_) = room_cache_updates.recv());
+
+    server
+        .mock_room_messages()
+        .match_from("gap")
+        .with_delay(Duration::from_millis(100))
+        .ok(RoomMessagesResponseTemplate::default()
+            .events(vec![f.text_msg("hello 1").event_id(event_id!("$1"))])
+            .end_token("older"))
+        .expect(1)
+        .mount()
+        .await;
+
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.text_msg("hello 2").event_id(event_id!("$2")))
+                .add_timeline_event(f.text_msg("hello 3").event_id(event_id!("$3")))
+                .set_timeline_limited()
+                .set_timeline_prev_batch("gap".to_owned()),
+        )
+        .await;
+    assert_let_timeout!(Ok(_) = room_cache_updates.recv());
+    assert!(room.read_receipts().has_incomplete_unread_count);
+
+    while room.read_receipts().has_incomplete_unread_count {
+        assert_let_timeout!(Duration::from_secs(2), Ok(_) = room_cache_updates.recv());
+    }
+    assert_eq!(room.num_unread_messages(), 2);
+
+    // Let a second request reach the mock, if any.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+}
+
 /// Test that a read receipt saved in the state store but not marked as active
 /// is selected for unread count computation.
 #[async_test]
