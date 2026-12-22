@@ -3819,6 +3819,11 @@ async fn test_media_upload_with_extra_content() {
         json!({ "com.example.nested": { "title": "hello" }, "mimetype": "override attempt" }),
     );
 
+    extra_content.insert(
+        "org.matrix.msc4581.media_annotations".to_owned(),
+        json!({ "": { "org.matrix.msc4581.alt": { "m.text": [{ "body": "a village" }] } } }),
+    );
+
     let config = AttachmentConfig::new()
         .caption(Some(TextMessageEventContent::plain("caption")))
         .extra_content(Some(extra_content));
@@ -3865,6 +3870,12 @@ async fn test_media_upload_with_extra_content() {
     assert_eq!(body["url"], json!("mxc://sdk.rs/media"));
     assert_eq!(body["info"]["com.example.nested"], json!({ "title": "hello" }));
     assert_eq!(body["info"]["mimetype"], json!("image/jpeg"));
+    assert_eq!(
+        body["org.matrix.msc4581.media_annotations"],
+        json!({ "mxc://sdk.rs/media": {
+            "org.matrix.msc4581.alt": { "m.text": [{ "body": "a village" }] }
+        } })
+    );
 }
 
 #[async_test]

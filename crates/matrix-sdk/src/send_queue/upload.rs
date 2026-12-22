@@ -662,6 +662,7 @@ pub(super) fn merge_extra_content(
         raw.deserialize_as().map_err(RoomSendQueueStorageError::JsonSerialization)?;
 
     merge_missing_fields(&mut object, extra_content);
+    key_media_annotations(&mut object);
 
     let raw = ruma::serde::Raw::from_json(
         serde_json::value::to_raw_value(&object)
@@ -669,6 +670,42 @@ pub(super) fn merge_extra_content(
     );
 
     Ok(SerializableEventContent::from_raw(raw, event_type))
+}
+
+/// Moves the [MSC4581] annotations given for "the media being sent", under an
+/// empty key, to the `mxc://` URI of that media, which is only known once it is
+/// uploaded. Those of a gallery's items move to the gallery's own content.
+///
+/// [MSC4581]: https://github.com/matrix-org/matrix-spec-proposals/pull/4581
+pub(super) fn key_media_annotations(content: &mut serde_json::Map<String, serde_json::Value>) {
+    use serde_json::{Map, Value};
+
+    const MEDIA_ANNOTATIONS: &str = "org.matrix.msc4581.media_annotations";
+
+    fn take(media: &mut Map<String, Value>) -> Option<(String, Value)> {
+        let annotations = media.get_mut(MEDIA_ANNOTATIONS)?.as_object_mut()?.remove("")?;
+        let url = media.get("url").or_else(|| media.get("file")?.get("url"))?.as_str()?;
+        Some((url.to_owned(), annotations))
+    }
+
+    let mut keyed = Vec::from_iter(take(content));
+    if let Some(items) = content.get_mut("itemtypes").and_then(Value::as_array_mut) {
+        for item in items.iter_mut().filter_map(Value::as_object_mut) {
+            if let Some(annotations) = take(item) {
+                item.remove(MEDIA_ANNOTATIONS);
+                keyed.push(annotations);
+            }
+        }
+    }
+
+    if !keyed.is_empty()
+        && let Some(annotations) = content
+            .entry(MEDIA_ANNOTATIONS)
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+    {
+        annotations.extend(keyed);
+    }
 }
 
 /// Folds the extra content of a gallery's items into the gallery's own, under
@@ -1312,6 +1349,46 @@ mod tests {
 
     fn object(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn test_key_media_annotations() {
+        use super::key_media_annotations;
+
+        const KEY: &str = "org.matrix.msc4581.media_annotations";
+
+        let keyed = |content: serde_json::Value| {
+            let mut content = content.as_object().unwrap().clone();
+            key_media_annotations(&mut content);
+            serde_json::Value::Object(content)
+        };
+
+        assert_eq!(
+            keyed(json!({ "url": "mxc://a/1", KEY: { "": { "alt": "cat" } } })),
+            json!({ "url": "mxc://a/1", KEY: { "mxc://a/1": { "alt": "cat" } } })
+        );
+        assert_eq!(
+            keyed(json!({ "file": { "url": "mxc://a/1" }, KEY: { "": { "alt": "cat" } } })),
+            json!({ "file": { "url": "mxc://a/1" }, KEY: { "mxc://a/1": { "alt": "cat" } } })
+        );
+        assert_eq!(
+            keyed(json!({ "itemtypes": [
+                { "url": "mxc://a/1", KEY: { "": { "alt": "cat" } } },
+                { "url": "mxc://a/2" },
+                { "file": { "url": "mxc://a/3" }, KEY: { "": { "alt": "dog" } } },
+            ] })),
+            json!({
+                "itemtypes": [
+                    { "url": "mxc://a/1" },
+                    { "url": "mxc://a/2" },
+                    { "file": { "url": "mxc://a/3" } },
+                ],
+                KEY: { "mxc://a/1": { "alt": "cat" }, "mxc://a/3": { "alt": "dog" } },
+            })
+        );
+
+        let already_keyed = json!({ "url": "mxc://a/1", KEY: { "mxc://a/1": {} } });
+        assert_eq!(keyed(already_keyed.clone()), already_keyed);
     }
 
     #[test]

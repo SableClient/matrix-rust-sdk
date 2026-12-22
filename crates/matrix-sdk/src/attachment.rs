@@ -210,6 +210,9 @@ pub struct AttachmentConfig {
     /// Additional fields to include in the media event's content. Objects such
     /// as `info` are merged recursively. The event's own fields take precedence
     /// on conflicts.
+    ///
+    /// In `org.matrix.msc4581.media_annotations`, an empty key stands for the
+    /// media being sent, and is replaced by its `mxc://` URI once uploaded.
     pub extra_content: Option<serde_json::Map<String, serde_json::Value>>,
 }
 

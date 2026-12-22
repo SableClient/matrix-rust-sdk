@@ -3061,6 +3061,7 @@ fn edit_event_json(
         extra_content.remove("m.relates_to");
         extra_content.remove("m.new_content");
         upload::merge_missing_fields(edited, extra_content);
+        upload::key_media_annotations(edited);
     }
 
     Ok(edit_json)
